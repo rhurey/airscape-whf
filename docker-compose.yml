@@ -1,3 +1,14 @@
+# Everything site-specific lives in ./config (read-only) and state in ./data.
+# Before first start:
+#
+#   mkdir -p config data
+#   cp config.example/appsettings.json config/   # then set Fan:Host
+#   openssl rand -hex 32 > config/mcp-token      # enables /mcp
+#   sudo chown 1654:1654 data                    # the container's user
+#
+# For HTTPS, put fullchain.pem and privkey.pem in config/certs/ (see
+# deploy/renew-hook.sh). Without them the container serves HTTP only.
+
 services:
   airscape-whf:
     build: .
@@ -37,19 +48,15 @@ services:
       Logging__LogLevel__Default: "Information"
 
     volumes:
+      - ./config:/config:ro
       - ./data:/data
       # Point this at wherever your ACME pipeline drops the wildcard. Read-only:
       # this container has no business writing to your PKI.
       - /etc/ssl/local:/certs:ro
 
-    healthcheck:
-      # Liveness only. The service is doing its job even when the fan is
-      # unreachable, so fan state deliberately does not fail the check.
-      test: ["CMD", "dotnet", "--info"]
-      interval: 60s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
+    # The healthcheck is defined in the image (the app checks its own /healthz).
+    # It is liveness only: the service is doing its job even when the fan is
+    # unreachable, so fan state deliberately does not fail it.
 
     read_only: true
     # The runtime wants a scratch directory even with a read-only root.

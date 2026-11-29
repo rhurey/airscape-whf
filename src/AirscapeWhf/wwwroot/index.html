@@ -435,7 +435,7 @@
       <button class="switch" id="cooldown-toggle" type="button"
               role="switch" aria-checked="false" aria-label="Enable cooldown"></button>
     </div>
-    <p class="preamble">As it gets colder outside, the fan eases off on its own. It never speeds up and never starts on its own.</p>
+    <p class="preamble">As the house cools down, the fan eases off on its own. It never speeds up and never starts on its own.</p>
     <div class="collapsible is-hidden" id="cooldown-body">
       <div class="rules" id="rules"></div>
       <button class="rule-add" id="rule-add" type="button">Add a step</button>
@@ -545,18 +545,31 @@
     }
   }
 
-  function renderSteps(s) {
-    const showPending = pendingSpeed !== null && Date.now() < pendingUntil && pendingSpeed !== s.speed;
-    if (pendingSpeed !== null && (pendingSpeed === s.speed || Date.now() >= pendingUntil)) {
+  // Where the fan is heading. The server publishes targetSpeed for as long as a
+  // command is in flight, including the ~30s the damper doors take, during which
+  // the controller reports speed 0. The local guess only bridges the moment between
+  // a click and the first snapshot that carries the server's target.
+  function destination(s) {
+    if (typeof s.targetSpeed === "number") {
       pendingSpeed = null;
+      return s.targetSpeed;
     }
+    if (pendingSpeed !== null && Date.now() < pendingUntil) return pendingSpeed;
+    pendingSpeed = null;
+    return null;
+  }
+
+  function renderSteps(s) {
+    const target = destination(s);
+    const showPending = target !== null && target !== s.speed;
     [...el.steps.children].forEach((b, i) => {
       const n = i + 1;
       b.classList.toggle("is-on", !showPending && s.speed === n);
-      b.classList.toggle("is-pending", showPending && pendingSpeed === n);
+      b.classList.toggle("is-pending", showPending && target === n);
       b.setAttribute("aria-pressed", String(s.speed === n));
     });
-    el.turnOff.disabled = s.speed === 0 && !showPending;
+    // Off must stay reachable while the doors open, when the reported speed is 0.
+    el.turnOff.disabled = !(s.speed > 0 || s.doorMoving || target > 0);
   }
 
   function renderMetrics(s) {
@@ -610,7 +623,13 @@
       el.notice.textContent = `Can't reach the controller — ${s.lastError} Readings below are from ${fmtAge(s.ageSeconds)}; controls won't take effect until it answers.`;
       el.notice.classList.add("is-shown");
     } else if (s.doorMoving) {
-      el.notice.textContent = "Damper doors are opening or closing. This takes about 30 seconds.";
+      const t = s.targetSpeed;
+      el.notice.textContent =
+        typeof t === "number" && t > 0
+          ? `Damper doors are opening. The fan will go to speed ${t} when they finish, in about 30 seconds.`
+          : t === 0
+            ? "Damper doors are closing. This takes about 30 seconds."
+            : "Damper doors are opening or closing. This takes about 30 seconds.";
       el.notice.classList.add("is-shown");
     } else if (s.interlocked) {
       el.notice.textContent = "An interlock is engaged, so the controller will refuse to start the fan. Check that any interlocked appliance is off.";
@@ -623,6 +642,10 @@
     renderSteps(s);
     renderMetrics(s);
     el.timer.textContent = fmtTimer(s.timerMinutes);
+    // On an idle fan the first timer hour starts it, so say so.
+    el.addHour.textContent =
+      s.speed === 0 && !s.doorMoving && typeof s.targetSpeed !== "number"
+        ? "Run for 1 hour" : "Add 1 hour";
 
     const bits = [];
     if (s.ipAddress) bits.push(s.ipAddress);
@@ -643,9 +666,8 @@
   async function request(path, optimisticSpeed) {
     if (optimisticSpeed !== undefined) {
       pendingSpeed = optimisticSpeed;
-      // A full-range step sequence is several sequential round trips; give it room
-      // before we give up on the optimistic display and fall back to reported state.
-      pendingUntil = Date.now() + 12000;
+      // Only until the server's own targetSpeed arrives, which is the next push.
+      pendingUntil = Date.now() + 3000;
       render();
     }
     try {
@@ -690,7 +712,7 @@
       temp.min = "20";
       temp.max = "100";
       temp.value = String(step.belowF);
-      temp.setAttribute("aria-label", `Temperature for step ${i + 1}`);
+      temp.setAttribute("aria-label", `House temperature for step ${i + 1}`);
       temp.addEventListener("input", () => {
         cooldown.steps[i].belowF = parseInt(temp.value, 10) || 0;
         scheduleSave();
@@ -732,28 +754,30 @@
     });
   }
 
+  // Cooldown rules act on the house (inside) temperature, so that is the
+  // reading the forecast quotes.
   function renderForecast() {
-    const outside = state && state.outsideTempF;
+    const house = state && state.houseTempF;
     if (!cooldown.enabled || cooldown.steps.length === 0) {
       el.forecast.textContent = "";
       return;
     }
-    if (typeof outside !== "number") {
+    if (typeof house !== "number") {
       el.forecast.className = "forecast is-idle";
-      el.forecast.textContent = "No outside reading, so nothing will fire.";
+      el.forecast.textContent = "No inside reading, so nothing will fire.";
       return;
     }
     if (!cooldown.next) {
       el.forecast.className = "forecast is-idle";
       el.forecast.textContent = state && state.speed > 0
-        ? `Outside is ${outside}\u00B0. Nothing left to fire tonight.`
-        : `Outside is ${outside}\u00B0. Rules apply once the fan is running.`;
+        ? `House is ${house}\u00B0. Nothing left to fire tonight.`
+        : `House is ${house}\u00B0. Rules apply once the fan is running.`;
       return;
     }
     const { belowF, speed } = cooldown.next;
     const what = speed === 0 ? "stops" : `eases to ${speed}`;
     el.forecast.className = "forecast";
-    el.forecast.textContent = `Next: ${what} below ${belowF}\u00B0 \u2014 it's ${outside}\u00B0 out now.`;
+    el.forecast.textContent = `Next: ${what} below ${belowF}\u00B0 \u2014 the house is ${house}\u00B0 now.`;
   }
 
   function renderCooldown() {
